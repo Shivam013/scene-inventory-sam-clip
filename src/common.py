@@ -144,3 +144,16 @@ def results_label(final_dir):
 def color_for(label_id):
     rng = np.random.RandomState(label_id * 7919)
     return rng.randint(60, 255, size=3)
+
+def draw_overlay(image, masks, alpha=0.5):
+    out = image.astype(np.float32).copy()
+
+    for mask in masks:
+        region = rle_to_mask(mask["rle"])
+        color = color_for(mask["label_id"])
+
+        out[region] = (
+            (1 - alpha) * out[region] + alpha * color
+        )
+
+    return out.clip(0, 255).astype(np.uint8)

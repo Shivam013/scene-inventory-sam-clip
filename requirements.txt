@@ -8,3 +8,4 @@ open_clip_torch
 git+https://github.com/facebookresearch/segment-anything.git
 pycocotools
 transformers
+gradio
