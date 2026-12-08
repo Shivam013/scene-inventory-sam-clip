@@ -48,3 +48,23 @@ def clean_name(name):
     name = name.replace("-other", "")
     name = name.replace("-", " ")
     return name
+
+# If we resume if a runtime is deleted, this knows which ids to not pred for again
+def list_done_ids(pred_dir):
+    done = set()
+
+    if not os.path.isdir(pred_dir):
+        return done
+
+    for name in os.listdir(pred_dir):
+        if name.endswith(".json"):
+            done.add(int(name[:-5]))
+
+    return done
+
+
+def rle_to_json(rle):
+    counts = rle["counts"]
+    if isinstance(counts, bytes):
+        counts = counts.decode("utf-8")
+    return {"size": list(rle["size"]), "counts": counts}
