@@ -87,6 +87,21 @@ The remaining masks are used to generate a scene inventory.
 python src/postprocess.py --split dev --variant crop
 ```
 
+## Evaluation
+
+Evaluate scene inventories against COCO ground truth using
+precision, recall, F1, counting error, mask AP and Panoptic Quality.
+
+```bash
+python src/evaluate.py --final outputs/sam_b/final_crop_t0.30 --split dev --pq
+```
+
+Run the smoke test:
+
+```bash
+python tests/smoke_test.py
+```
+
 ## Outputs
 
 - `outputs/sam_b/masks/`: Segmentation masks.

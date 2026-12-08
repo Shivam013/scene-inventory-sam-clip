@@ -91,6 +91,11 @@ def rle_iou_matrix(rles1, rles2):
 def rle_to_mask(rle):
     return mask_utils.decode(rle_from_json(rle)).astype(bool)
 
+# bool mask to RLE
+def mask_to_rle(mask):
+    arr = np.asfortranarray(mask.astype(np.uint8))
+    return rle_to_json(mask_utils.encode(arr))
+
 def load_categories(path):
     return read_json(path)
 
@@ -121,3 +126,17 @@ def build_inventory(masks, cat_by_id):
         "things": things,
         "stuff": sorted(stuff)
     }
+
+# Generate a name for the evaluation results
+def results_label(final_dir):
+    final_dir = os.path.normpath(final_dir)
+    name = os.path.basename(final_dir)
+    run = os.path.basename(os.path.dirname(final_dir))
+
+    if name == "final":
+        return run
+
+    if name.startswith("final_"):
+        name = name[len("final_"):]
+
+    return run + "__" + name
