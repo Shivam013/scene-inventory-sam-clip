@@ -6,6 +6,7 @@ import json
 import os
 import numpy as np
 from PIL import Image
+from pycocotools import mask as mask_utils
 
 def read_json(path):
     with open(path, "r") as f:
@@ -63,8 +64,24 @@ def list_done_ids(pred_dir):
     return done
 
 
+#RLE and JSON conversions to and from
 def rle_to_json(rle):
     counts = rle["counts"]
     if isinstance(counts, bytes):
         counts = counts.decode("utf-8")
     return {"size": list(rle["size"]), "counts": counts}
+
+def rle_from_json(rle):
+    counts = rle["counts"]
+
+    if isinstance(counts, str):
+        counts = counts.encode("utf-8")
+
+    return {"size": rle["size"], "counts": counts}
+
+# RLE to bool mask
+def rle_to_mask(rle):
+    return mask_utils.decode(rle_from_json(rle)).astype(bool)
+
+def load_categories(path):
+    return read_json(path)
