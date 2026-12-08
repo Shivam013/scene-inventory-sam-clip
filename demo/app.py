@@ -6,7 +6,48 @@ import gradio as gr
 import torch
 
 from pipeline import load_models, process_image
+from common import color_for
+from html import escape
 
+def make_inventory_table(rows, masks):
+    colors = {
+        mask["label_name"]: color_for(mask["label_id"])
+        for mask in masks
+    }
+
+    table = """
+    <table style="width:100%; text-align:left;">
+        <tr>
+            <th>Color</th>
+            <th>Category</th>
+            <th>Count / Presence</th>
+            <th>Type</th>
+        </tr>
+    """
+
+    for name, count, category_type in rows:
+        r, g, b = colors[name]
+
+        table += f"""
+        <tr>
+            <td>
+                <div style="
+                    background-color:rgb({r},{g},{b});
+                    width:24px;
+                    height:24px;
+                    border-radius:4px;
+                    border:1px solid gray;">
+                </div>
+            </td>
+            <td>{escape(name)}</td>
+            <td>{escape(str(count))}</td>
+            <td>{escape(category_type)}</td>
+        </tr>
+        """
+
+    table += "</table>"
+
+    return table
 
 def main():
     parser = argparse.ArgumentParser()
@@ -41,7 +82,7 @@ def main():
 
     def run(image, variant, score_thresh, use_merge):
         if image is None:
-            return None, [], "Please upload an image."
+            return None, "", "Please upload an image."
 
         start = time.perf_counter()
 
@@ -68,7 +109,7 @@ def main():
             f"**Retained masks:** {len(masks)}"
         )
 
-        return overlay, rows, status
+        return overlay, make_inventory_table(rows, masks), status
 
     with gr.Blocks(title="Scene Inventory") as app:
 
@@ -112,12 +153,8 @@ def main():
 
         button = gr.Button("Generate Scene Inventory")
 
-        inventory_table = gr.Dataframe(
-            headers=["Category", "Count / Presence", "Type"],
-            datatype=["str", "str", "str"],
-            interactive=False,
-            label="Scene Inventory"
-        )
+        gr.Markdown("### Scene Inventory")
+        inventory_table = gr.HTML()
 
         status = gr.Markdown()
 
