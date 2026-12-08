@@ -96,3 +96,28 @@ def load_categories(path):
 
 def categories_by_id(categories):
     return {category["id"]: category for category in categories}
+
+# Building inventory will count objects and partition items
+def build_inventory(masks, cat_by_id):
+    counts_by_id = Counter(mask["label_id"] for mask in masks)
+
+    counts = {}
+    things = {}
+    stuff = []
+
+    for label_id, count in counts_by_id.items():
+        category = cat_by_id[label_id]
+        name = category["name"]
+
+        counts[name] = count
+
+        if category["isthing"]:
+            things[name] = count
+        else:
+            stuff.append(name)
+
+    return {
+        "counts": counts,
+        "things": things,
+        "stuff": sorted(stuff)
+    }
