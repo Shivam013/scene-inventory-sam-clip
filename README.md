@@ -116,9 +116,31 @@ python src/baseline_mask2former.py --split dev
 python src/evaluate.py --final outputs/mask2former/final --split dev --pq
 ```
 
+## Grounded-SAM Baseline
+
+Grounding DINO detects objects using COCO category names as text
+prompts. SAM then generates segmentation masks from the detected
+bounding boxes.
+
+This provides an open-vocabulary baseline to compare with
+SAM + CLIP and Mask2Former.
+
+Run Grounded-SAM:
+
+```bash
+python src/baseline_grounded_sam.py --split dev
+```
+
+Evaluate the predictions:
+
+```bash
+python src/evaluate.py --final outputs/grounded_sam/final --split dev --pq
+```
+
 ## Outputs
 
 - `outputs/sam_b/masks/`: Segmentation masks.
 - `outputs/sam_b/labels_crop/`: Crop classification results.
 - `outputs/sam_b/labels_masked/`: Masked classification results.
 - `outputs/mask2former/final/`: Mask2Former predictions and inventories.
+- `outputs/grounded_sam/final/`: Grounded-SAM predictions and inventories.
