@@ -102,8 +102,23 @@ Run the smoke test:
 python tests/smoke_test.py
 ```
 
+## Mask2Former Baseline
+
+We use a pretrained Mask2Former model trained on COCO
+panoptic segmentation as a supervised baseline for comparison
+with SAM + CLIP.
+
+```bash
+python src/baseline_mask2former.py --split dev
+```
+
+```bash
+python src/evaluate.py --final outputs/mask2former/final --split dev --pq
+```
+
 ## Outputs
 
 - `outputs/sam_b/masks/`: Segmentation masks.
 - `outputs/sam_b/labels_crop/`: Crop classification results.
 - `outputs/sam_b/labels_masked/`: Masked classification results.
+- `outputs/mask2former/final/`: Mask2Former predictions and inventories.
