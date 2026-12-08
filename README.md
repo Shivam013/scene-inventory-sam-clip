@@ -71,6 +71,22 @@ python src/label_masks.py --split dev --variant crop
 The predicted class, score and top 5 predictions are saved
 for each mask.
 
+## Post-processing
+
+We apply four filtering methods to the labeled masks:
+
+- Score filtering: Remove masks with low CLIP scores.
+- Area filtering: Remove regions that are too small.
+- Mask NMS: Remove highly overlapping masks.
+- Containment filtering: Remove smaller masks contained within
+  larger masks of the same category.
+
+The remaining masks are used to generate a scene inventory.
+
+```bash
+python src/postprocess.py --split dev --variant crop
+```
+
 ## Outputs
 
 - `outputs/sam_b/masks/`: Segmentation masks.

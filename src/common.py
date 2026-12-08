@@ -7,6 +7,8 @@ import os
 import numpy as np
 from PIL import Image
 from pycocotools import mask as mask_utils
+from collections import Counter
+
 
 def read_json(path):
     with open(path, "r") as f:
@@ -79,9 +81,18 @@ def rle_from_json(rle):
 
     return {"size": rle["size"], "counts": counts}
 
+def rle_iou_matrix(rles1, rles2):
+    masks1 = [rle_from_json(rle) for rle in rles1]
+    masks2 = [rle_from_json(rle) for rle in rles2]
+
+    return mask_utils.iou(masks1, masks2, [0] * len(masks2))
+
 # RLE to bool mask
 def rle_to_mask(rle):
     return mask_utils.decode(rle_from_json(rle)).astype(bool)
 
 def load_categories(path):
     return read_json(path)
+
+def categories_by_id(categories):
+    return {category["id"]: category for category in categories}
