@@ -21,3 +21,30 @@ def write_json(obj, path):
 def load_image(path):
     img = Image.open(path).convert("RGB")
     return np.array(img)
+
+# more readable version of COCO tag, so CLIP can understand better
+NAME_OVERRIDES = {
+    "wall-brick": "brick wall",
+    "wall-stone": "stone wall",
+    "wall-tile": "tile wall",
+    "wall-wood": "wooden wall",
+    "wall-other-merged": "wall",
+    "floor-wood": "wooden floor",
+    "floor-other-merged": "floor",
+    "window-blind": "window blind",
+    "window-other": "window",
+    "door-stuff": "door",
+    "food-other-merged": "food",
+    "water-other": "water",
+    "sky-other-merged": "sky",
+    "playingfield": "playing field",
+    "building-other-merged": "building",
+}
+
+def clean_name(name):
+    if name in NAME_OVERRIDES:
+        return NAME_OVERRIDES[name]
+    name = name.replace("-merged", "")
+    name = name.replace("-other", "")
+    name = name.replace("-", " ")
+    return name
