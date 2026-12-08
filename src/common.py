@@ -140,3 +140,7 @@ def results_label(final_dir):
         name = name[len("final_"):]
 
     return run + "__" + name
+
+def color_for(label_id):
+    rng = np.random.RandomState(label_id * 7919)
+    return rng.randint(60, 255, size=3)
