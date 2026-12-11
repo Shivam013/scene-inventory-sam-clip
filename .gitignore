@@ -6,3 +6,5 @@ data/coco/
 .ipynb_checkpoints/
 checkpoints/
 outputs/
+data/ade/ADEChallengeData2016/
+data/ade/*.zip
