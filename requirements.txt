@@ -9,3 +9,5 @@ git+https://github.com/facebookresearch/segment-anything.git
 pycocotools
 transformers
 gradio
+timm
+git+https://github.com/ChaoningZhang/MobileSAM.git
