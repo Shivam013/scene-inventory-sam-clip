@@ -1,0 +1,308 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[letterpaper,margin=0.75in,top=0.8in,bottom=0.9in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\setlength{\columnsep}{18pt}
+\raggedbottom
+
+\title{Scene Inventory with SAM and CLIP:\\How Far Does Training-Free Composition Get You?}
+\author{Bhavesh Gupta \quad Shivam Amin\\
+CSCI-GA 2271 Computer Vision, Fall 2026, NYU Courant Institute\\
+\small\url{https://github.com/shivam013/scene-inventory-sam-clip}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A scene inventory answers one question about an image: what is in it, and how many of each. We build one with no training. Segment Anything proposes masks, CLIP names each mask with one of the 133 COCO panoptic categories, and three filters remove low-confidence, duplicate and nested masks. We score the result on 500 COCO val2017 images against a trained panoptic model (Mask2Former) and an open-vocabulary detector-plus-segmenter (Grounded-SAM), using one evaluation script for all three. Our best configuration reaches an inventory F1 of 0.400, against 0.511 for Grounded-SAM and 0.785 for Mask2Former. Showing CLIP the crop with its surroundings beats showing it the masked object alone by 10.9 F1 points, and merging masks nested inside a larger mask of the same class cuts the counting error by 22\%. Stuff classes (wall, floor, sky) are where the method fails: stuff F1 is 0.265 against 0.718 for Mask2Former. The same pipeline runs on ADE20K's 150 classes with no changes and reaches a presence F1 of 0.292. The result is a clear picture of what zero-shot composition of foundation models gives you for free, and what it does not.
+\end{abstract}
+
+\section{Introduction}
+
+Cameras on glasses, phones and robots see rooms full of objects, and a useful first summary of such a frame is an inventory: two people, one cup, a laptop, on a wooden table, against a wall. Inventories are what a lost-object assistant, a stock-taking tool or a scene-level search index would consume. Panoptic segmentation models produce this as a by-product, but they are trained on a fixed label set and need labelled masks for every new class.
+
+We asked how far one gets by composing two pretrained models that need no labels at all. Segment Anything (SAM) \cite{sam} proposes class-agnostic masks for every object and region in an image. CLIP \cite{clip} scores an image crop against any list of text labels. Put together, with a few filters in between, they form a scene-inventory system whose vocabulary is a text file.
+
+The project makes three contributions. First, a complete pipeline (Figure~\ref{fig:pipeline}) that turns an image into counts for thing classes and presence flags for stuff classes, with the design choices that matter made explicit: how CLIP sees each mask, and how overlapping and nested masks are resolved. Second, an evaluation that scores our pipeline and two baselines, Mask2Former \cite{mask2former} and Grounded-SAM \cite{gdino,groundedsam}, on the same 500 images with one script and five metrics (inventory precision, recall and F1; counting error; mask AP; panoptic quality). Third, ablations that isolate the effect of each filter, of crop padding, and of swapping SAM for MobileSAM \cite{mobilesam}, plus a check on ADE20K \cite{ade20k} with a different 150-class vocabulary.
+
+The honest result is that the trained model wins by a wide margin. The rest of the paper explains where the gap comes from, which is mostly stuff classes and over-segmentation, and what parts of the gap a training-free system can close.
+
+\section{Related work}
+
+\paragraph{Promptable segmentation.} SAM \cite{sam} is a ViT image encoder plus a light mask decoder trained on 1.1B masks. In automatic mode it is prompted with a grid of points and returns masks with predicted-IoU and stability scores but no labels. MobileSAM \cite{mobilesam} distils the image encoder into a TinyViT and keeps the same decoder.
+
+\paragraph{Zero-shot classification.} CLIP \cite{clip} aligns image and text encoders on 400M pairs. A classifier for any label set is built by encoding prompts such as ``a photo of a \{label\}'' and taking the nearest text embedding to the image embedding. We use the OpenCLIP \cite{openclip} ViT-B/32 weights.
+
+\paragraph{Trained panoptic segmentation.} Mask2Former \cite{mask2former} predicts a set of masks and class labels with masked attention and is trained on COCO panoptic \cite{panoptic,coco}. It is our supervised reference point: same label set, same images.
+
+\paragraph{Open-vocabulary detection and segmentation.} Grounding DINO \cite{gdino} detects boxes for phrases in a text prompt. Grounded-SAM \cite{groundedsam} passes those boxes to SAM as prompts. It is the closest training-free competitor to our pipeline, with the difference that the text decides where to look before segmentation, whereas we segment first and name afterwards.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,align=center,font=\footnotesize,minimum height=22pt,inner sep=4pt,text width=2.05cm},
+  wide/.style={box,text width=4.8cm},
+  arr/.style={-{Latex[length=5pt]},thick},
+  node distance=5pt and 8pt]
+\node[box] (img) {Image};
+\node[box,right=of img] (sam) {SAM\\automatic masks};
+\node[box,right=of sam] (clip) {CLIP\\one label per mask};
+\node[wide,below=10pt of $(sam.south)!0.5!(clip.south)$] (filt) {Filters: score $\ge 0.3$, area $\ge 0.1\%$,\\mask NMS 0.8, same-label containment 0.85};
+\node[wide,below=10pt of filt] (inv) {Inventory: counts for things,\\presence for stuff};
+\draw[arr] (img) -- (sam);
+\draw[arr] (sam) -- (clip);
+\draw[arr] (clip.south) |- ([yshift=5pt]filt.north) -- (filt.north);
+\draw[arr] (filt) -- (inv);
+\end{tikzpicture}
+\caption{The pipeline. Nothing is trained. The vocabulary is the list of 133 COCO panoptic category names.}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Method}
+
+\subsection{Mask generation}
+We run SAM ViT-B in automatic mode with a $32\times32$ point grid, a predicted-IoU threshold of 0.86, a stability threshold of 0.92, box NMS at IoU 0.7 and a minimum region of 100 pixels. Masks are stored as COCO run-length encodings. On the 500 test images this yields 34{,}631 masks, about 69 per image. These are the candidates for everything that follows; a region SAM does not propose can never enter the inventory.
+
+\subsection{Naming each mask}
+Each of the 133 categories gets one text embedding: the average over seven prompt templates (``a photo of a \{\}'', ``a close-up photo of a \{\}'', ``a photo of a small \{\}'', and so on), normalised. Category names are cleaned before prompting, since CLIP reads \texttt{wall-other-merged} badly: the suffixes \texttt{-merged} and \texttt{-other} are dropped and fifteen names are rewritten by hand (\texttt{floor-wood} becomes ``wooden floor'', \texttt{playingfield} becomes ``playing field'').
+
+The question is what to show CLIP. We compare two variants that use the same masks:
+\begin{itemize}\setlength\itemsep{1pt}
+\item \textbf{crop}: the mask's bounding box, padded by 10\% of its width and height, cut from the image as is;
+\item \textbf{masked}: the same crop with every pixel outside the mask painted a neutral grey.
+\end{itemize}
+The crop is encoded with CLIP ViT-B/32, scores against all 133 text embeddings are scaled by 100 and softmaxed, and the mask takes the top label with its probability as its score. The top five labels are kept for inspection.
+
+\subsection{Filters}
+Raw SAM output contains many masks for one object (a person, their shirt, their head) and many low-confidence guesses. Four steps clean this up, in order:
+\begin{enumerate}\setlength\itemsep{1pt}
+\item drop masks whose CLIP score is below 0.3 (chosen on the dev split, Section~\ref{sec:sweep}) or whose area is below 0.1\% of the image;
+\item mask NMS: sort by score and drop any mask whose IoU with a kept mask exceeds 0.8;
+\item containment merge: sort by area and drop a mask when at least 85\% of its pixels lie inside a larger kept mask with the same label (a head inside a person, a wheel inside a car);
+\item build the inventory: for each thing class, the number of surviving masks; for each stuff class, present or absent.
+\end{enumerate}
+On the test split these steps take the 34{,}631 masks to 7{,}852 after step 1, 7{,}755 after NMS and 6{,}588 after containment, about 13 per image.
+
+\section{Experimental setup}
+
+\paragraph{Data.} COCO val2017 \cite{coco} with the panoptic annotations \cite{panoptic}: 80 thing and 53 stuff classes. We draw 600 images with seed 2271, use 100 as a development split for choosing thresholds and running ablations, and hold out 500 as the test split, which is scored once per system. For the vocabulary transfer check we use ADE20K \cite{ade20k} validation images, 50 dev and 200 test with the same seed, and its 150 semantic classes. ADE20K has no thing/stuff flag, so we mark 26 classes (wall, sky, floor, road, grass and similar) as stuff by hand; only the things/stuff breakdown depends on this list.
+
+\paragraph{Metrics.} Per image, the set of predicted categories is compared with the set of ground-truth categories to give precision, recall and F1; we report the mean over images, overall and split into things and stuff. \emph{Count MAE} is the mean absolute error of the predicted count for each thing class that is present in the ground truth. \emph{Mask AP} is COCO instance-segmentation AP over thing classes, computed with pycocotools. \emph{PQ} is panoptic quality \cite{panoptic}: predicted masks are painted into one label map, highest score first, and matched to ground-truth segments at IoU above 0.5, with COCO's void and crowd handling. On ADE20K, whose labels are semantic only, we report presence F1, pixel accuracy and mIoU in place of AP and PQ.
+
+\paragraph{Baselines.} Mask2Former with a Swin-T backbone trained on COCO panoptic (\texttt{facebook/mask2former-swin-tiny-coco-panoptic} from HuggingFace), post-processed at threshold 0.5 with stuff classes fused. Grounded-SAM: Grounding DINO tiny (\texttt{IDEA-Research/grounding-dino-tiny}) prompted with the cleaned category names 20 at a time, box threshold 0.3, text threshold 0.25, per-class box NMS at 0.7, then SAM ViT-B prompted with each box. Both baselines write the same mask-plus-label format as our pipeline, so one script scores all three.
+
+\paragraph{Compute.} Everything was run on Google Colab with a Tesla T4. The notebook in the repository reproduces every number in this paper from the data download onward.
+
+\section{Results}
+
+\begin{table*}[t]
+\centering
+\footnotesize\setlength{\tabcolsep}{4.5pt}
+\caption{COCO val2017. Dev split (100 images) was used for all tuning; the test split (500 images) was scored once per system. F1 is the per-image inventory F1 averaged over images. Count MAE is in objects per class present. Mask AP is over thing classes. PQ is over all 133 classes. Best on test in bold.}
+\label{tab:main}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Split & System & F1 all & F1 things & F1 stuff & Count MAE & Mask AP & AP small & AP large & PQ \\
+\midrule
+Dev  & SAM + CLIP, crop (ours)   & 0.410 & 0.504 & 0.261 & 2.23 & 0.152 & 0.051 & 0.265 & 0.129 \\
+     & SAM + CLIP, masked (ours) & 0.286 & 0.362 & 0.166 & 1.95 & 0.159 & 0.009 & 0.272 & 0.135 \\
+     & Grounded-SAM              & 0.500 & 0.756 & 0.325 & 1.31 & 0.388 & 0.256 & 0.491 & 0.292 \\
+     & Mask2Former (trained)     & 0.765 & 0.837 & 0.698 & 0.96 & 0.400 & 0.120 & 0.615 & 0.457 \\
+\midrule
+Test & SAM + CLIP, crop (ours)   & 0.400 & 0.491 & 0.265 & 2.05 & 0.111 & 0.030 & 0.197 & 0.121 \\
+     & SAM + CLIP, masked (ours) & 0.291 & 0.347 & 0.200 & 1.70 & 0.116 & 0.023 & 0.231 & 0.131 \\
+     & Grounded-SAM              & 0.511 & 0.789 & 0.337 & 1.02 & \textbf{0.341} & \textbf{0.251} & 0.459 & 0.303 \\
+     & Mask2Former (trained)     & \textbf{0.785} & \textbf{0.844} & \textbf{0.718} & \textbf{0.81} & 0.306 & 0.091 & \textbf{0.528} & \textbf{0.463} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Main comparison}
+Table~\ref{tab:main} is the headline. Our crop variant reaches an inventory F1 of 0.400 on the 500 held-out images. The trained Mask2Former reaches 0.785 and Grounded-SAM 0.511. The ordering is the same on the 100 dev images (0.410, 0.765, 0.500), so nothing was tuned to the test split.
+
+Two things stand out. First, on thing classes alone the gap is smaller than it looks: 0.491 for us against 0.789 and 0.844, and thing recall is 0.687, so most of the objects in an image do get a correct name. The damage is in thing precision (0.435) and in stuff (F1 0.265). Second, Grounded-SAM has the best mask AP, including small objects (0.251 against Mask2Former's 0.091), because Grounding DINO proposes tight boxes for named objects and SAM fills them well; its weakness, like ours, is stuff.
+
+Splitting PQ into things and stuff (reported in the repository's results summary) gives the same picture: our stuff PQ is 0.057 on dev and 0.043 on test, against Mask2Former's 0.341 and 0.409.
+
+
+\subsection{Crop versus masked, and the score threshold}
+\label{sec:sweep}
+Figure~\ref{fig:sweep} sweeps the CLIP score threshold on the dev split for both variants. Crop is better at every threshold and peaks at 0.3 (F1 0.410); masked peaks at 0.4 (0.292). We fix 0.3 for both on test, so the masked variant is scored slightly below its own optimum, which does not change any conclusion. Raising the threshold trades recall for precision as expected: crop precision goes from 0.342 at 0.2 to 0.664 at 0.7 while recall falls from 0.462 to 0.234.
+
+Why does context help so much? With the background painted grey, CLIP sees a cut-out silhouette on a flat field and names it from texture: in Figure~\ref{fig:qual} the catcher's chest protector becomes ``backpack'' and the batter's glove becomes ``donut''. The masked variant is also precision-starved for a second reason: SAM part-masks (a sleeve, a shoe) are even less recognisable without their surroundings, so more of them pass the threshold under a wrong label. The masked variant does have a lower count MAE (1.70 against 2.05), but only because fewer masks survive at all, as its lower things recall shows (0.529 against 0.687).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/threshold_sweep.png}
+\caption{Inventory F1 on the dev split as the CLIP score threshold varies. Crop keeps the surroundings of each mask; masked greys them out.}
+\label{fig:sweep}
+\end{figure}
+
+\subsection{Ablations}
+Table~\ref{tab:ablation} switches the filters off one at a time on the dev split. Containment merge is the one that matters, and only for counting: without it count MAE rises from 2.226 to 2.844 (28\% worse, or 22\% better with it), while F1 does not move, because the inventory only asks whether a class is present. Mask NMS does almost nothing on top of SAM's own box NMS (MAE 2.221 without it). Padding the crop by 30\% instead of 10\% raises things F1 from 0.504 to 0.516 and stuff F1 from 0.261 to 0.274, so CLIP likes more context, but it also lets more part-masks through (MAE 2.629) and lowers PQ, so we keep 10\%.
+
+\begin{table}[t]
+\centering
+\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{Ablations on the dev split. The default is crop, threshold 0.3, NMS on, containment on, 10\% padding, SAM ViT-B.}
+\label{tab:ablation}
+\begin{tabular}{lrrrrr}
+\toprule
+Configuration & F1 things & F1 stuff & MAE & AP & PQ \\
+\midrule
+Default            & 0.504 & 0.261 & 2.226 & 0.152 & 0.129 \\
+No containment     & 0.504 & 0.261 & 2.844 & 0.155 & 0.119 \\
+No NMS             & 0.503 & 0.261 & 2.221 & 0.155 & 0.130 \\
+Neither filter     & 0.503 & 0.261 & 2.886 & 0.155 & 0.118 \\
+30\% crop padding  & 0.516 & 0.274 & 2.629 & 0.146 & 0.114 \\
+MobileSAM (ViT-T)  & 0.484 & 0.304 & 2.300 & 0.177 & 0.129 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{MobileSAM}
+Replacing SAM ViT-B with MobileSAM changes the numbers less than expected: overall dev F1 0.420 against 0.410, things F1 lower (0.484 against 0.504), stuff F1 higher (0.304 against 0.261), mask AP higher (0.177 against 0.152). MobileSAM returns more masks per image (84 against 76 on the 20 timed images), which helps stuff and hurts counting. It is not faster in our setting: 6.92 s per image against 6.61 s for ViT-B on the T4, a 0.96$\times$ ``speed-up''. MobileSAM only replaces the image encoder; with a $32\times32$ grid the time is dominated by decoding 1{,}024 prompts and filtering their masks, which is the same for both models. A smaller grid would be needed to see the encoder saving.
+
+\subsection{ADE20K}
+With the category file swapped for ADE20K's 150 classes and nothing else changed, the crop pipeline reaches a presence F1 of 0.292 on the 200 test images (0.270 on the 50 dev images), pixel accuracy 0.159 and mIoU 0.094 (Table~\ref{tab:ade}). The split between things and stuff repeats the COCO pattern: things F1 0.306, stuff F1 0.257, with stuff recall at 0.199. Figure~\ref{fig:ade} shows a typical frame: the plane and the grass are found, the sky and the trees are not, because no mask with a confident label covered them.
+
+\begin{table}[t]
+\centering
+\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{ADE20K, crop variant, COCO thresholds unchanged. Presence F1 is computed from the rasterised prediction, so it is not directly comparable to the COCO inventory F1.}
+\label{tab:ade}
+\begin{tabular}{lrrrrrr}
+\toprule
+Split & Images & P & R & F1 & Pixel acc. & mIoU \\
+\midrule
+Dev  & 50  & 0.322 & 0.251 & 0.270 & 0.105 & 0.072 \\
+Test & 200 & 0.372 & 0.267 & 0.292 & 0.159 & 0.094 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig/compare_12639.png}\\[3pt]
+\includegraphics[width=\textwidth]{fig/compare_785.png}
+\caption{Qualitative results on two test images. Panels: input, ground truth, ours (crop), ours (masked), Grounded-SAM, Mask2Former, each with its per-image inventory F1. Top: a scene where crop (0.62) beats Grounded-SAM (0.37) on things but misses the grass and gravel. Bottom: snow is never named as snow by either training-free system, and SAM's part-masks of the skier become ``backpack'' and ``baseball bat''.}
+\label{fig:qual}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/ade_compare.png}
+\caption{ADE20K test image. Black in the right panel means no surviving mask. Sky and trees are missing; grass and the aircraft are found.}
+\label{fig:ade}
+\end{figure}
+
+\section{Analysis: where the gap comes from}
+
+The per-class output of the evaluation script on the test split names the failures.
+
+\paragraph{Stuff is missed almost entirely.} The ten classes with the lowest recall among those present in at least five images are all stuff or stuff-like: \texttt{wall-other-merged} is in 171 test images and we find it in 1\% of them; \texttt{sky-other-merged} is in 178 and we find it in 6\%; \texttt{floor-other-merged} 11\%, \texttt{road} 12\%, \texttt{table-merged} 8\%. Mask2Former finds these in most images. Two causes stack. SAM in automatic mode is tuned for objects and tends to split large amorphous regions into several pieces or skip them, so there is often no mask for ``the wall''. And when there is one, a crop of a wall is a texture patch that CLIP scores as a dozen things with low confidence, so it falls under the 0.3 threshold. The masked variant is worse still (floor recall 0.00).
+
+\paragraph{False positives are specific things.} The classes most often predicted when absent are \texttt{baseball bat} (213 of 500 images), \texttt{banner} (143), \texttt{knife} (101), \texttt{skis} (65), \texttt{potted plant} (62). These are what SAM's part-masks look like to CLIP out of context: a pole, a stripe of text, an elongated bright object. This is the thing-precision problem (0.435) and it is the price of segmenting before naming. Grounded-SAM, which names before segmenting, has a different false-positive profile dominated by stuff (\texttt{pavement-merged} in 233 images, \texttt{house} 154).
+
+\paragraph{Counting is hurt by over-segmentation.} Count MAE of 2.05 against 0.81 for Mask2Former. Containment merge removes a mask nested inside a same-label mask, which fixes head-in-person, but SAM also returns side-by-side pieces of one object (two halves of a table) and near-duplicate masks of the same object with different labels, which neither NMS nor containment removes.
+
+\paragraph{Small objects.} Our mask AP is 0.111 overall and 0.030 on small objects, against 0.251 for Grounded-SAM. SAM does propose small masks, but a small crop padded by 10\% is a few hundred pixels for CLIP, and most are discarded or mislabelled.
+
+\section{Limitations and future work}
+
+CLIP has no notion of a mask boundary: it sees a rectangle, and the crop variant's success is partly that the rectangle contains the surroundings CLIP needs. A model that attends to the mask itself (an alpha-aware CLIP, or a VLM asked ``what is the outlined object'') is the obvious next step. The pipeline uses one threshold for things and stuff; stuff needs a lower one or a different scoring rule, and our earlier experiments with a stuff-specific threshold and a size prior raised stuff F1 by a few points without changing the picture. Nothing is trained, so a systematic confusion (every pole is a baseball bat) cannot be corrected except by prompt engineering. Finally, 1{,}024 SAM prompts per image cost about 6.6 s on a T4, which is far from the real-time use the motivation implies; a coarse pass with a $16\times16$ grid followed by refinement would be the first thing to try.
+
+\section{Conclusion}
+
+Composing SAM and CLIP gives a usable thing inventory with no training (things recall 0.687 on COCO test) and a poor stuff inventory, for an overall F1 of 0.400 against 0.785 for a model trained on the same labels. The two design choices that matter are to show CLIP the context around each mask and to merge nested same-label masks, worth 10.9 F1 points and a 22\% cut in counting error respectively. Everything else we tried moved the numbers by less than the gap between the two CLIP input variants.
+
+\section{Division of work}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{p{2.2cm}p{4.9cm}}
+\toprule
+Who & What \\
+\midrule
+Bhavesh Gupta & Project proposal; COCO data preparation and splits; SAM mask generation; evaluation metrics and smoke test; Mask2Former baseline; threshold sweep and test evaluation; ADE20K preparation, evaluation and experiments; ablations and MobileSAM comparison; first full run on NYU HPC; slides for the Dec 10 presentation. \\
+Shivam Amin & Repository setup; CLIP mask classification; post-processing and inventory; Grounded-SAM baseline; comparison figures and results summary; Gradio demo; the Colab notebook that reproduces every experiment; ADE20K results and visualisations; final results and figures. \\
+Both & Report. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\appendix
+\onecolumn
+
+\section{Agent Log}
+\label{app:agentlog}
+
+AI tools (Claude, in chat and as a coding agent) were used throughout this project, as permitted by the instructor for this project. This log records what the tools did, where they failed, what we fixed by hand, and how results were verified.
+
+\subsection*{A.1 Tooling and division of work}
+
+\begin{tabular}{p{1.9cm}p{2.2cm}p{11.4cm}}
+\toprule
+Date & Who & What \\
+\midrule
+Oct 1 & Claude (chat) & Reviewed eight candidate Kaggle project ideas, surveyed SAM and CLIP papers, drafted the proposal outline. Proposal text written and submitted by the team. \\
+Dec 5 & Claude (code) & Wrote the first version of every script: data preparation, \texttt{run\_sam.py}, \texttt{label\_masks.py}, \texttt{postprocess.py}, \texttt{evaluate.py}, both baselines, \texttt{evaluate\_ade.py}, \texttt{render\_compare.py}, \texttt{summarize.py}, the smoke test and the Gradio demo, following the design in the submitted proposal. Also variants we later dropped (pooled and ensemble CLIP scoring, a stuff-size prior, a video script). \\
+Dec 5--7 & Bhavesh & Ran every stage on NYU HPC (A100), pasted logs back, checked overlays by eye. Every bug in A.2 up to Dec 7 was found during this run. \\
+Dec 7 & Claude (slides) & Built the 3-minute deck from the results table and comparison figures. \\
+Dec 7--11 & Shivam, Bhavesh & Rebuilt the repository commit by commit and re-ran every experiment on Google Colab (Tesla T4) through one notebook. All numbers in this paper come from that run. Dropped the variants that did not change the conclusions. \\
+Dec 13 & Claude (code) & Rewrote all scripts in a plainer style (no docstrings, plain loops, same function and flag names). Verified below. \\
+Dec 19 & Claude (chat), both authors & Report drafted from the repository README and notebook outputs; checked and edited by the authors. \\
+\bottomrule
+\end{tabular}
+
+\subsection*{A.2 Where it failed}
+
+\begin{tabular}{p{1.4cm}p{6cm}p{3.6cm}p{4.4cm}}
+\toprule
+Date & What went wrong & How we noticed & Fix \\
+\midrule
+Dec 5 & Nothing in the generated code had been run on a GPU or real data; only the pure-Python parts had been exercised on synthetic data. & Stated at hand-over. & The first real run of each stage was the test. \\
+Dec 5 & \texttt{requirements.txt} missed \texttt{scipy}; Mask2Former would not load. & ImportError on the first baseline run. & Installed and added to requirements. \\
+Dec 6 & CLIP was loaded as \texttt{ViT-B-32} with OpenAI weights; open\_clip warned that these weights use QuickGELU activations, so every image and text embedding was slightly off. & The \texttt{QuickGELU mismatch} warning in the first labelling log. & Switched to \texttt{ViT-B-32-quickgelu}. Dev inventory F1 went from 0.388 to 0.409. Relabelled everything. \\
+Dec 6 & \texttt{evaluate.py} crashed with a KeyError when a folder had no images from the split. & Baseline failed first, evaluation then crashed. & Exit with a message. \\
+Dec 6 & Results files overwrote each other: outputs were named after the last folder only, so every baseline's \texttt{final} wrote the same file and MobileSAM overwrote SAM ViT-B. The first summary showed a Mask2Former test row with stuff F1 0.287 and a crop row whose AP was below the masked row. & The baseline's test row did not match its dev pattern (dev stuff F1 was 0.70), and ViT-B crop AP below masked made no sense. & Results now named by run, config and split; every evaluation re-run. Real values: Mask2Former stuff F1 0.718, ours AP 0.111. \\
+Dec 6 & \texttt{prep\_ade.py} expected \texttt{objectInfo150.csv}; the ADE20K zip ships a tab-separated \texttt{.txt} with comma-separated synonyms. The first fix split synonyms on the wrong character, so prompts were whole synonym strings and only 16 classes were marked stuff. & FileNotFoundError, then ``stuff: 16'' where about 26 was expected. & Reads the \texttt{.txt}, splits on both separators, uses our own stuff list. \\
+Dec 7 & \texttt{evaluate\_ade.py} IndexError: predicted segment ids skip numbers when a mask is fully covered by higher-scored ones, and the lookup array was sized by count. & Traceback on the first ADE evaluation. & Sized by maximum id. \\
+Dec 7 & ADE20K mask generation died at 59 of 200 images when the HPC session ended, and the resume message counted images with no masks as done. & The evaluation scored 59 of 200. & Re-ran and relabelled all 200. \\
+Dec 6 & MobileSAM was timed while a CPU scoring job ran on the same node. & Known at the time. & Re-timed alone; the Colab timing in this paper was measured in isolation on 20 images. \\
+\bottomrule
+\end{tabular}
+
+% Shivam: add the Colab-side failures here (download URLs, session limits, package versions, anything that had to be re-run), one row each, same columns.
+
+\subsection*{A.3 Built or checked by hand, and how it was verified}
+
+\begin{tabular}{p{4cm}p{11.5cm}}
+\toprule
+What & How verified \\
+\midrule
+Evaluation harness & Synthetic smoke test (\texttt{tests/smoke\_test.py}): perfect predictions score F1 1.0, AP above 0.95 and PQ 1.0; relabelling every car as a dog drops things PQ below 0.7 and leaves stuff PQ at 1.0; disabling containment makes the planted head-inside-person count as a second person. Then Mask2Former on real data landed where a COCO-trained Swin-T should (dev PQ 0.457, AP 0.400), well above ours, so ground-truth matching is right. \\
+Threshold choice & Swept 0.2 to 0.7 on the 100 dev images only (Figure~\ref{fig:sweep}); test uses 0.3 throughout. Dev and test ids were checked for overlap (none). \\
+Code simplification (Dec 13) & The rewritten \texttt{evaluate.py}, \texttt{evaluate\_ade.py} and \texttt{postprocess.py} were run against the previous versions on synthetic predictions with deliberate errors; inventory, AP, PQ, per-class and ADE outputs were byte-identical. Smoke test passes. \\
+Figures and failure modes & Comparison panels were read by eye; the failure modes in Section 6 were picked from them and from the per-class recall and false-positive lists printed by \texttt{evaluate.py}. \\
+Numbers in this paper & Copied from the notebook outputs and \texttt{results/SUMMARY.md} of the Colab run, then re-read against them once the paper was assembled. \\
+Mask2Former loading & The HuggingFace loader reports two \texttt{layernorm} weights as newly initialised. The model's numbers are in the expected range for this checkpoint, so we treat the layer as unused, and note it here. \\
+\bottomrule
+\end{tabular}
+
+\end{document}
