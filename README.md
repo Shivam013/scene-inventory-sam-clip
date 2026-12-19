@@ -1,655 +1,178 @@
 # Scene Inventory with SAM and CLIP
 
-CSCI-GA 2271: Computer Vision — Fall 2026
+CSCI-GA 2271 Computer Vision, Fall 2026. Shivam Amin and Bhavesh Gupta.
 
-## Team
+Given one image, list what is in it: a count for each object class (person: 2, car: 1) and the background classes that are present (sky, road). We do this with no training: SAM proposes masks, CLIP names each mask with a COCO category, and a few filters remove junk and duplicates. We compare against Mask2Former (trained on COCO) and Grounded-SAM (Grounding DINO + SAM).
 
-- Shivam Amin
-- Bhavesh Gupta
+Everything was run on Google Colab. `notebooks/run_pipeline.ipynb` downloads the data and checkpoints and runs every command below in order.
 
-## Overview
-
-This project explores scene understanding by combining Segment Anything
-(SAM) for segmentation with CLIP for zero-shot classification.
-The goal is to identify, locate, and count objects within an image
-using pretrained vision models without additional training.
-
-One motivation for this project is the increasing use of cameras
-in wearable devices and their potential applications in locating
-misplaced objects. We focus on the underlying problem of identifying
-what is present in an image and where it is located.
-
-We also investigate the effects of visual context, confidence
-thresholds, duplicate mask removal, model selection, and
-generalization to different category vocabularies.
-
-We are using AI to keep README up to date with commits made and diffs.
-
-## Installation
+## Setup
 
 ```bash
 pip install -r requirements.txt
 ```
 
-A GPU is recommended for model inference. Post-processing and
-evaluation can be performed on a CPU.
+A GPU is needed for SAM, CLIP and the baselines. Post-processing and evaluation run on CPU.
 
-The experiments were conducted using Google Colab. Dataset downloads,
-checkpoint downloads, experiment commands, and visualizations
-are included in:
+## Data
 
-`notebooks/run_pipeline.ipynb`
+COCO 2017 val, 133 panoptic categories (80 things, 53 stuff). We pick 100 dev images and 500 test images with seed 2271. Dev is for picking thresholds and ablations, test is only used for the final numbers.
 
-## Datasets
+```bash
+python src/make_subset.py --panoptic data/coco/annotations/panoptic_val2017.json --seed 2271 --n_dev 100 --n_test 500
+```
 
-### COCO 2017
+This writes `data/subset.json` (image ids) and `data/categories.json` (categories plus the cleaned-up name used in the CLIP prompt, e.g. `wall-other-merged` becomes `wall`).
 
-We use the COCO 2017 validation dataset for our main experiments.
+ADE20K (150 classes, 50 dev / 200 test, same seed) is used once to check that the pipeline works with a different vocabulary:
 
-- 100 images for development
-- 500 images for testing
-- 133 categories (80 thing classes and 53 stuff classes)
+```bash
+python src/prep_ade.py --n_dev 50 --n_test 200 --seed 2271
+```
 
-The development set is used for hyperparameter selection and
-ablation studies. The test set is used for final evaluation.
-
-### ADE20K
-
-We use ADE20K to evaluate how well the pipeline generalizes
-to a different dataset and category vocabulary.
-
-- 50 images for development
-- 200 images for testing
-- 150 semantic categories
-
-Both datasets use a fixed random seed of 2271 to keep the
-image selection reproducible.
-
-ADE20K uses semantic segmentation annotations rather than
-individual object instance annotations. Its thing/stuff grouping
-is based on the category metadata or a heuristic grouping when
-that metadata is unavailable.
-
-### Dataset Files
-
-- `data/subset.json`: COCO development and test image IDs.
-- `data/categories.json`: COCO categories and CLIP prompt names.
-- `src/make_subset.py`: Generates COCO dataset splits and categories.
-- `src/prep_ade.py`: Prepares ADE20K categories, metadata and splits.
-- `data/ade/categories.json`: Generated ADE20K category vocabulary.
-- `data/ade/images.json`: Generated ADE20K image metadata.
-- `data/ade/subset.json`: Generated ADE20K development and test splits.
-
-The downloaded datasets are not included in the repository.
-They can be downloaded and prepared using the notebook.
+ADE20K has no thing/stuff flag, so `prep_ade.py` has a hand-made list of stuff classes. Datasets and checkpoints are not in the repo.
 
 ## Pipeline
 
-The pipeline consists of four main stages:
-
-1. Generate class-agnostic segmentation masks using SAM.
-2. Assign semantic labels to each mask using CLIP.
-3. Filter low-confidence and redundant masks.
-4. Generate a scene inventory containing object categories,
-   instance counts, and background category presence.
-
-All models use pretrained weights.
-
-## SAM Segmentation
-
-We use SAM ViT-B to generate segmentation masks for each image.
-The masks are saved in RLE format to reduce storage space.
-
-SAM uses a grid of sampling points to automatically generate
-mask proposals without requiring manual prompts.
-
-To run SAM on the development set:
+1. `run_sam.py`: SAM ViT-B automatic mask generator, 32x32 point grid, pred IoU 0.86, stability 0.92, box NMS 0.7, min region 100 px. Masks are saved as COCO RLE.
+2. `label_masks.py`: CLIP ViT-B/32 scores each mask against the 133 categories. Text embeddings average 7 prompt templates. Two ways to show CLIP a mask: `crop` (the bounding box plus 10% padding) and `masked` (same crop with everything outside the mask painted grey).
+3. `postprocess.py`: drop masks with CLIP score below 0.3 or area below 0.1% of the image, mask NMS at IoU 0.8, then drop a mask that is at least 85% inside a bigger mask with the same label (a head inside a person).
+4. The surviving masks become the inventory: counts for things, presence for stuff.
 
 ```bash
 python src/run_sam.py --split dev
-```
-
-To run SAM on the test set:
-
-```bash
-python src/run_sam.py --split test
-```
-
-### Mask Generation Parameters
-
-| Parameter | Value |
-|---|---:|
-| Points per side | 32 |
-| Predicted IoU threshold | 0.86 |
-| Stability threshold | 0.92 |
-| Box NMS threshold | 0.70 |
-| Minimum region area | 100 pixels |
-
-## CLIP Classification
-
-We use pretrained CLIP ViT-B/32 to assign a category to each mask
-generated by SAM.
-
-Text embeddings are generated using seven prompt templates for
-each category. Image embeddings are compared against the category
-embeddings to determine the predicted class.
-
-We support two classification methods:
-
-- Crop: Classify the bounding box with some surrounding context.
-- Masked: Classify the crop with the background replaced by a
-  neutral color.
-
-Both methods use the same SAM masks.
-
-Run crop classification:
-
-```bash
 python src/label_masks.py --split dev --variant crop
-```
-
-Run masked classification:
-
-```bash
 python src/label_masks.py --split dev --variant masked
-```
-
-The predicted class, confidence score, and top five predictions
-are saved for each mask.
-
-The default crop padding is 10% of the bounding box dimensions.
-
-## Post-processing
-
-We apply four filtering methods to the labeled masks:
-
-- Score filtering: Remove masks with low CLIP scores.
-- Area filtering: Remove regions that are too small.
-- Mask NMS: Remove highly overlapping masks.
-- Containment filtering: Remove smaller masks contained within
-  larger masks of the same category.
-
-The remaining masks are used to generate a scene inventory.
-
-```bash
 python src/postprocess.py --split dev --variant crop
+python src/postprocess.py --split dev --variant masked
 ```
 
-### Default Parameters
-
-| Parameter | Value |
-|---|---:|
-| Confidence threshold | 0.30 |
-| Minimum area fraction | 0.001 |
-| Mask NMS IoU threshold | 0.80 |
-| Containment threshold | 0.85 |
-| Crop padding | 0.10 |
+Outputs go to `outputs/sam_b/masks`, `outputs/sam_b/labels_<variant>` and `outputs/sam_b/final_<variant>_t0.30`. Scripts skip images that already have an output file, so a stopped run can be restarted.
 
 ## Evaluation
 
-Evaluate scene inventories against COCO ground truth using
-precision, recall, F1, counting error, mask AP, and Panoptic Quality.
-
 ```bash
-python src/evaluate.py \
-    --final outputs/sam_b/final_crop_t0.30 \
-    --split dev \
-    --pq
+python src/evaluate.py --final outputs/sam_b/final_crop_t0.30 --split dev --pq
 ```
 
-### Evaluation Metrics
+Per image we compare the set of predicted categories with the ground-truth set and report precision, recall and F1, overall and split into things and stuff. Count MAE is the mean absolute error in the count of each thing class that is really in the image. Mask AP is COCO instance segmentation AP (things only, pycocotools). PQ is panoptic quality, computed from the predicted masks painted into one label map (highest score wins). Results are written to `results/<run>__<config>_<split>.json`, and `python src/summarize.py` collects them into `results/SUMMARY.md`.
 
-- Precision: Fraction of predicted categories that are present
-  in the ground truth.
-- Recall: Fraction of ground-truth categories identified by
-  the pipeline.
-- Inventory F1: Harmonic mean of precision and recall, calculated
-  per image and averaged across the dataset.
-- Things F1: Inventory F1 for countable object categories.
-- Stuff F1: Inventory F1 for background and amorphous categories.
-- Count MAE: Mean absolute counting error for thing categories
-  present in the ground truth.
-- Mask AP: Instance segmentation average precision across IoU
-  thresholds from 0.50 to 0.95.
-- Panoptic Quality (PQ): Measures segmentation and recognition
-  quality across thing and stuff categories.
+`python tests/smoke_test.py` runs post-processing and evaluation on a small synthetic COCO set and checks the metrics come out as expected. It runs on CPU in a few seconds.
 
-### Smoke Test
-
-Run the smoke test to verify post-processing and evaluation
-using synthetic data:
+## Baselines
 
 ```bash
-python tests/smoke_test.py
+python src/baseline_mask2former.py --split dev      # facebook/mask2former-swin-tiny-coco-panoptic
+python src/baseline_grounded_sam.py --split dev     # IDEA-Research/grounding-dino-tiny + SAM ViT-B
+python src/evaluate.py --final outputs/mask2former/final --split dev --pq
+python src/evaluate.py --final outputs/grounded_sam/final --split dev --pq
 ```
 
-## Mask2Former Baseline
+Grounding DINO is prompted with the category names 20 at a time, boxes are NMS'd per class, and SAM turns each box into a mask. Both baselines write the same output format as our pipeline, so one evaluation script scores everything.
 
-We use a pretrained Mask2Former model trained on COCO
-panoptic segmentation as a supervised baseline for comparison
-with SAM + CLIP.
+## Other experiments
+
+Threshold sweep: crop and masked at score thresholds 0.2, 0.3, 0.4, 0.5, 0.7 on dev (in the notebook). Crop peaks at 0.3, which we use for both variants on test.
+
+Ablations on dev (`--no_merge`, `--no_nms`, both, and `--pad_frac 0.3 --tag _pad30` for wider crops):
 
 ```bash
-python src/baseline_mask2former.py --split dev
+python src/postprocess.py --split dev --variant crop --no_merge --name crop_no_containment
+python src/postprocess.py --split dev --variant crop --no_nms --name crop_no_nms
+python src/postprocess.py --split dev --variant crop --no_nms --no_merge --name crop_no_nms_no_containment
+python src/label_masks.py --split dev --variant crop --pad_frac 0.3 --tag _pad30
+python src/postprocess.py --split dev --variant crop --tag _pad30 --name crop_pad30
 ```
 
-Evaluate the predictions:
+MobileSAM (ViT-T) in place of SAM ViT-B, same CLIP and filters:
 
 ```bash
-python src/evaluate.py \
-    --final outputs/mask2former/final \
-    --split dev \
-    --pq
+python src/run_sam.py --split dev --run mobile_sam --model_type vit_t --checkpoint checkpoints/mobile_sam.pt
+python src/label_masks.py --split dev --run mobile_sam --variant crop
+python src/postprocess.py --split dev --run mobile_sam --variant crop
+python src/evaluate.py --final outputs/mobile_sam/final_crop_t0.30 --split dev --pq
 ```
 
-## Grounded-SAM Baseline
-
-Grounding DINO detects objects using COCO category names as text
-prompts. SAM then generates segmentation masks from the detected
-bounding boxes.
-
-This provides an open-vocabulary baseline to compare with
-SAM + CLIP and Mask2Former.
-
-Run Grounded-SAM:
+ADE20K, test split, crop variant, COCO thresholds unchanged:
 
 ```bash
-python src/baseline_grounded_sam.py --split dev
+python src/run_sam.py --images data/ade/ADEChallengeData2016/images/validation --panoptic data/ade/images.json --subset data/ade/subset.json --split test --run sam_b_ade
+python src/label_masks.py --images data/ade/ADEChallengeData2016/images/validation --subset data/ade/subset.json --categories data/ade/categories.json --split test --run sam_b_ade --variant crop
+python src/postprocess.py --subset data/ade/subset.json --categories data/ade/categories.json --split test --run sam_b_ade --variant crop --score_thresh 0.3
+python src/evaluate_ade.py --final outputs/sam_b_ade/final_crop_t0.30 --split test
 ```
 
-Evaluate the predictions:
+ADE20K has semantic labels only, so `evaluate_ade.py` reports presence P/R/F1, pixel accuracy and mIoU, not AP or PQ.
 
-```bash
-python src/evaluate.py \
-    --final outputs/grounded_sam/final \
-    --split dev \
-    --pq
-```
+## Results
 
-## Confidence Threshold Sweep
-
-We evaluate both crop and masked classification using five
-confidence thresholds on the COCO development set:
-
-- 0.20
-- 0.30
-- 0.40
-- 0.50
-- 0.70
-
-Crop classification achieves its highest development inventory F1
-at a threshold of 0.30. We use a common threshold of 0.30 for
-both classification variants in the final test comparison.
-
-Higher confidence thresholds generally improve precision but
-reduce recall.
-
-The threshold sweep is implemented in the notebook.
-
-## ADE20K Generalization
-
-We evaluate the SAM + CLIP pipeline on ADE20K using its
-150-category vocabulary.
-
-We retain the crop classification method and the same
-hyperparameters selected using COCO without additional
-dataset-specific tuning.
-
-### Dataset Preparation
-
-After downloading ADE20K:
-
-```bash
-python src/prep_ade.py \
-    --n_dev 50 \
-    --n_test 200 \
-    --seed 2271
-```
-
-### SAM Inference
-
-```bash
-python src/run_sam.py \
-    --images data/ade/ADEChallengeData2016/images/validation \
-    --panoptic data/ade/images.json \
-    --subset data/ade/subset.json \
-    --split test \
-    --run sam_b_ade
-```
-
-### CLIP Classification
-
-```bash
-python src/label_masks.py \
-    --images data/ade/ADEChallengeData2016/images/validation \
-    --subset data/ade/subset.json \
-    --categories data/ade/categories.json \
-    --split test \
-    --run sam_b_ade \
-    --variant crop
-```
-
-### Post-processing
-
-```bash
-python src/postprocess.py \
-    --subset data/ade/subset.json \
-    --categories data/ade/categories.json \
-    --split test \
-    --run sam_b_ade \
-    --variant crop \
-    --score_thresh 0.3
-```
-
-### Evaluation
-
-```bash
-python src/evaluate_ade.py \
-    --final outputs/sam_b_ade/final_crop_t0.30 \
-    --split test
-```
-
-ADE20K evaluation uses inventory precision, recall, F1,
-pixel accuracy, and mean intersection over union (mIoU).
-
-Instance-level metrics are not reported for ADE20K because
-the semantic annotations used in our experiments do not
-distinguish individual object instances.
-
-ADE20K inventory metrics are calculated from rasterized
-semantic predictions, so they are not directly equivalent
-to the COCO inventory metrics.
-
-## Ablation Studies
-
-We perform ablation experiments on the 100 COCO development
-images to investigate the effects of individual pipeline
-components.
-
-All other parameters remain unchanged unless specified.
-
-### Containment Filtering
-
-Disable containment filtering while keeping NMS enabled.
-
-```bash
-python src/postprocess.py \
-    --split dev \
-    --variant crop \
-    --no_merge \
-    --name crop_no_containment
-```
-
-### Non-Maximum Suppression
-
-Disable NMS while keeping containment filtering enabled.
-
-```bash
-python src/postprocess.py \
-    --split dev \
-    --variant crop \
-    --no_nms \
-    --name crop_no_nms
-```
-
-### Combined Filtering Ablation
-
-Disable both NMS and containment filtering.
-
-```bash
-python src/postprocess.py \
-    --split dev \
-    --variant crop \
-    --no_nms \
-    --no_merge \
-    --name crop_no_nms_no_containment
-```
-
-### Crop Padding
-
-Increase crop padding from 10% to 30% to investigate whether
-additional surrounding context improves classification.
-
-```bash
-python src/label_masks.py \
-    --split dev \
-    --variant crop \
-    --pad_frac 0.3 \
-    --tag _pad30
-```
-
-```bash
-python src/postprocess.py \
-    --split dev \
-    --variant crop \
-    --tag _pad30 \
-    --name crop_pad30
-```
-
-The ablation configurations are evaluated using the existing
-COCO evaluation script.
-
-## MobileSAM Comparison
-
-We compare MobileSAM ViT-T against SAM ViT-B to investigate
-the trade-off between inference speed and inventory accuracy.
-
-The CLIP model, classification method, and post-processing
-parameters remain unchanged.
-
-### Mask Generation
-
-```bash
-python src/run_sam.py \
-    --split dev \
-    --run mobile_sam \
-    --model_type vit_t \
-    --checkpoint checkpoints/mobile_sam.pt
-```
-
-### Classification
-
-```bash
-python src/label_masks.py \
-    --split dev \
-    --run mobile_sam \
-    --variant crop
-```
-
-### Post-processing
-
-```bash
-python src/postprocess.py \
-    --split dev \
-    --run mobile_sam \
-    --variant crop
-```
-
-### Evaluation
-
-```bash
-python src/evaluate.py \
-    --final outputs/mobile_sam/final_crop_t0.30 \
-    --split dev \
-    --pq
-```
-
-### Speed Benchmark
-
-We benchmark both models on the same 20 COCO development
-images using a Tesla T4 GPU and identical mask generation
-parameters.
-
-Model loading and warm-up time are excluded.
-
-The benchmark measures automatic mask generation time,
-not end-to-end pipeline latency.
-
-## Interactive Demo
-
-The project includes an interactive Gradio application
-for generating scene inventories from uploaded images.
-
-The application allows users to:
-
-- Upload an image.
-- Switch between crop and masked classification.
-- Adjust the CLIP confidence threshold.
-- Enable or disable containment filtering.
-- Visualize labeled segmentation masks.
-- Inspect predicted categories and object counts.
-
-Run the demo:
-
-```bash
-python demo/app.py \
-    --checkpoint checkpoints/sam_vit_b_01ec64.pth \
-    --model_type vit_b \
-    --points_per_side 32 \
-    --share
-```
-
-## Experimental Results
-
-### COCO Development Set
-
-100 images.
+COCO dev, 100 images:
 
 | Approach | Inventory F1 | Things F1 | Stuff F1 | Count MAE | Mask AP | PQ |
 |---|---:|---:|---:|---:|---:|---:|
-| SAM + CLIP Crop | 0.410 | 0.504 | 0.261 | 2.226 | 0.152 | 0.129 |
-| SAM + CLIP Masked | 0.286 | 0.362 | 0.166 | 1.953 | 0.159 | 0.135 |
+| SAM + CLIP crop | 0.410 | 0.504 | 0.261 | 2.226 | 0.152 | 0.129 |
+| SAM + CLIP masked | 0.286 | 0.362 | 0.166 | 1.953 | 0.159 | 0.135 |
 | Grounded-SAM | 0.500 | 0.756 | 0.325 | 1.308 | 0.388 | 0.292 |
 | Mask2Former | 0.765 | 0.837 | 0.698 | 0.960 | 0.400 | 0.457 |
 
-### COCO Test Set
-
-500 held-out images.
+COCO test, 500 images:
 
 | Approach | Inventory F1 | Things F1 | Stuff F1 | Count MAE | Mask AP | PQ |
 |---|---:|---:|---:|---:|---:|---:|
-| SAM + CLIP Crop | 0.400 | 0.491 | 0.265 | 2.05 | 0.111 | 0.121 |
-| SAM + CLIP Masked | 0.291 | 0.347 | 0.200 | 1.70 | 0.116 | 0.131 |
+| SAM + CLIP crop | 0.400 | 0.491 | 0.265 | 2.05 | 0.111 | 0.121 |
+| SAM + CLIP masked | 0.291 | 0.347 | 0.200 | 1.70 | 0.116 | 0.131 |
 | Grounded-SAM | 0.511 | 0.789 | 0.337 | 1.02 | 0.341 | 0.303 |
 | Mask2Former | 0.785 | 0.844 | 0.718 | 0.81 | 0.306 | 0.463 |
 
-Crop classification improves inventory F1 by 10.9 percentage
-points compared with masked classification.
+Crop beats masked by 10.9 F1 points: CLIP needs the context around the object. Mask2Former wins on F1 and PQ, Grounded-SAM has the best mask AP on test.
 
-Mask2Former achieves the highest inventory F1 and PQ, while
-Grounded-SAM achieves the highest mask AP on the test set.
+Ablations, COCO dev:
 
-### ADE20K Results
+| Configuration | Things F1 | Stuff F1 | Count MAE | PQ |
+|---|---:|---:|---:|---:|
+| Default | 0.504 | 0.261 | 2.226 | 0.129 |
+| No containment | 0.504 | 0.261 | 2.844 | 0.119 |
+| No NMS | 0.503 | 0.261 | 2.221 | 0.130 |
+| Neither | 0.503 | 0.261 | 2.886 | 0.118 |
+| 30% crop padding | 0.516 | 0.274 | 2.629 | 0.114 |
+| MobileSAM | 0.484 | 0.304 | 2.300 | 0.129 |
 
-| Split | Images | Precision | Recall | F1 | Pixel Accuracy | mIoU |
+Containment merge cuts count MAE by about 22% and changes nothing else. NMS barely matters. More padding helps recognition a little but hurts counting and PQ.
+
+ADE20K:
+
+| Split | Images | Precision | Recall | F1 | Pixel acc. | mIoU |
 |---|---:|---:|---:|---:|---:|---:|
 | Dev | 50 | 0.3223 | 0.2514 | 0.2703 | 0.1054 | 0.0721 |
 | Test | 200 | 0.3722 | 0.2670 | 0.2924 | 0.1593 | 0.0942 |
 
-The pipeline supports a different category vocabulary without
-additional training. However, the results show limitations
-in semantic classification and segmentation quality.
+Mask generation speed, 20 dev images on a Tesla T4, model loading excluded:
 
-### Ablation Results
-
-| Configuration | Things F1 | Stuff F1 | Count MAE | PQ |
-|---|---:|---:|---:|---:|
-| Default pipeline | 0.504 | 0.261 | 2.226 | 0.129 |
-| No containment | 0.504 | 0.261 | 2.844 | 0.119 |
-| No NMS | 0.503 | 0.261 | 2.221 | 0.130 |
-| Neither filter | 0.503 | 0.261 | 2.886 | 0.118 |
-| 30% crop padding | 0.516 | 0.274 | 2.629 | 0.114 |
-| MobileSAM | 0.484 | 0.304 | 2.300 | 0.129 |
-
-Containment filtering reduces counting error by approximately
-21.7% compared with disabling containment.
-
-Disabling NMS has a relatively small effect on the evaluated
-metrics.
-
-Increasing crop padding improves category recognition for
-things and stuff but increases counting error and reduces PQ.
-
-### Inference Speed
-
-Measured on 20 COCO development images using a Tesla T4 GPU.
-
-| Model | Mean Time (s/image) | Median Time (s/image) | Average Masks |
+| Model | Mean s/image | Median s/image | Masks/image |
 |---|---:|---:|---:|
 | SAM ViT-B | 6.6083 | 6.5684 | 76.2 |
 | MobileSAM | 6.9173 | 6.8199 | 84.2 |
 
-MobileSAM does not provide an inference speed improvement
-in our automatic mask generation benchmark.
+MobileSAM is not faster here. It only swaps the image encoder, and with a 32x32 grid most of the time is most likely spent running the same mask decoder on 1024 prompts.
 
-## Visualizations
+## Figures and demo
 
-The project includes visual comparisons between:
-
-- Original input images.
-- Ground-truth segmentation.
-- SAM + CLIP crop predictions.
-- SAM + CLIP masked predictions.
-- Grounded-SAM predictions.
-- Mask2Former predictions.
-
-COCO visualizations can be generated using:
+`python src/render_compare.py --split dev --n 16` writes side-by-side panels (input, ground truth, crop, masked, Grounded-SAM, Mask2Former) to `outputs/compare/`. The threshold sweep, ablation and speed plots are made in the notebook.
 
 ```bash
-python src/render_compare.py
+python demo/app.py --checkpoint checkpoints/sam_vit_b_01ec64.pth --share
 ```
 
-ADE20K visualizations, confidence threshold graphs, ablation
-graphs, and inference speed comparisons are generated in
-the notebook.
+opens a Gradio page: upload an image, pick crop or masked, move the threshold, toggle containment, and get the overlay and the inventory table.
 
-## Repository Structure
+## Layout
 
-```text
-scene-inventory-sam-clip/
-├── data/
-│   ├── categories.json
-│   └── subset.json
-├── demo/
-│   ├── app.py
-│   └── pipeline.py
-├── notebooks/
-│   └── run_pipeline.ipynb
-├── src/
-│   ├── common.py
-│   ├── make_subset.py
-│   ├── run_sam.py
-│   ├── label_masks.py
-│   ├── postprocess.py
-│   ├── evaluate.py
-│   ├── baseline_mask2former.py
-│   ├── baseline_grounded_sam.py
-│   ├── render_compare.py
-│   ├── summarize.py
-│   ├── prep_ade.py
-│   └── evaluate_ade.py
-├── tests/
-│   └── smoke_test.py
-├── requirements.txt
-├── .gitignore
-└── README.md
 ```
-
-## Generated Outputs
-
-- `outputs/sam_b/masks/`: SAM segmentation masks.
-- `outputs/sam_b/labels_crop/`: Crop classification results.
-- `outputs/sam_b/labels_masked/`: Masked classification results.
-- `outputs/sam_b/final_crop_t0.30/`: Final crop predictions.
-- `outputs/sam_b/final_masked_t0.30/`: Final masked predictions.
-- `outputs/mask2former/final/`: Mask2Former predictions.
-- `outputs/grounded_sam/final/`: Grounded-SAM predictions.
-- `outputs/sam_b_ade/`: ADE20K predictions.
-- `outputs/mobile_sam/`: MobileSAM predictions.
-- `outputs/compare/`: COCO development visualizations.
-- `outputs/compare_test/`: COCO test visualizations.
-- `outputs/ade_compare/`: ADE20K visualizations.
-- `results/`: Evaluation metrics and experimental summaries.
-
-Downloaded datasets, model checkpoints, and raw prediction
-outputs are excluded from version control.  
+data/        subset.json, categories.json (generated)
+demo/        app.py (Gradio), pipeline.py (one-image version of the pipeline)
+notebooks/   run_pipeline.ipynb (full Colab run)
+src/         the scripts listed above, common.py has the shared helpers
+tests/       smoke_test.py
+outputs/     masks, labels and final predictions per run (not committed)
+results/     metrics json per run and SUMMARY.md (not committed)
+```

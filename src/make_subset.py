@@ -6,7 +6,7 @@ from common import clean_name, read_json, write_json
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--panoptic", required=True, help="panoptic_val2017.json")
+    parser.add_argument("--panoptic", required=True)
     parser.add_argument("--n_dev", type=int, default=100)
     parser.add_argument("--n_test", type=int, default=500)
     parser.add_argument("--seed", type=int, default=2271)
@@ -33,9 +33,9 @@ def main():
         })
     categories.sort(key=lambda c: c["id"])
     write_json(categories, args.out_categories)
+
     n_things = sum(c["isthing"] for c in categories)
-    print("classes:", len(categories), "things:", n_things,
-          "stuff:", len(categories) - n_things, "->", args.out_categories)
+    print("classes:", len(categories), "things:", n_things, "stuff:", len(categories) - n_things, "->", args.out_categories)
 
 
 if __name__ == "__main__":
