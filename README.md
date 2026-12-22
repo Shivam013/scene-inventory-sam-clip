@@ -6,13 +6,26 @@ Given one image, list what is in it: a count for each object class (person: 2, c
 
 Everything was run on Google Colab. `notebooks/run_pipeline.ipynb` downloads the data and checkpoints and runs every command below in order.
 
+## Interactive demo (quick start)
+
+To try the interactive scene inventory system, use the separate demo notebook. You do not need to run the full experiment notebook, download any evaluation datasets, or train any models.
+
+1. Download [`demo/run_demo.ipynb`](demo/run_demo.ipynb) from this repository.
+2. Open [Google Colab](https://colab.research.google.com/) and upload the downloaded notebook. Select a T4 GPU under **Runtime > Change runtime type**.
+3. Select **Runtime > Run all**. The notebook clones the repository, installs dependencies, downloads the pretrained model weights, and launches the Gradio app.
+4. Open the Gradio URL printed in the output of the last cell (the link ends in `gradio.live`). Keep the notebook running while using the demo.
+5. Download the [sample test image](demo/test_image.jpg) from the `demo/` directory and upload it to the Gradio interface. **You can also upload your own image**.
+6. Select `crop` or `masked`, adjust the confidence threshold, and toggle containment filtering. Click **Generate Scene Inventory** to see the segmentation overlay and inventory table. We recommend starting with `crop`, a confidence threshold of 0.3, and containment filtering enabled.
+
+The first run may take a few minutes to download the pretrained weights. The Gradio link is temporary and stops working when the Colab runtime shuts down.
+
 ## Setup
 
 ```bash
 pip install -r requirements.txt
 ```
 
-A GPU is needed for SAM, CLIP and the baselines. Post-processing and evaluation run on CPU.
+A GPU is recommended for SAM, CLIP and the baselines. Post-processing and evaluation run on CPU.
 
 ## Data
 
@@ -159,17 +172,19 @@ MobileSAM is not faster here. It only swaps the image encoder, and with a 32x32 
 
 `python src/render_compare.py --split dev --n 16` writes side-by-side panels (input, ground truth, crop, masked, Grounded-SAM, Mask2Former) to `outputs/compare/`. The threshold sweep, ablation and speed plots are made in the notebook.
 
-```bash
-python demo/app.py --checkpoint checkpoints/sam_vit_b_01ec64.pth --share
-```
+The easiest way to launch the interactive demo is the [quick-start notebook](demo/run_demo.ipynb) described above. If you already have the dependencies, category list and SAM checkpoint installed, you can also launch the app from the repository root:
 
-opens a Gradio page: upload an image, pick crop or masked, move the threshold, toggle containment, and get the overlay and the inventory table.
+```bash
+PYTHONPATH=src python demo/app.py --checkpoint checkpoints/sam_vit_b_01ec64.pth --share
+```
 
 ## Layout
 
 ```
 data/        subset.json, categories.json (generated)
-demo/        app.py (Gradio), pipeline.py (one-image version of the pipeline)
+demo/        run_demo.ipynb (interactive demo notebook)
+             app.py (Gradio), pipeline.py (one-image version of the pipeline)
+             test_image.jpg (sample image for the demo)
 notebooks/   run_pipeline.ipynb (full Colab run)
 src/         the scripts listed above, common.py has the shared helpers
 tests/       smoke_test.py
